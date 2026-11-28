@@ -40,8 +40,8 @@ These variables define which PostgreSQL backend PgBouncer connects to.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `PGBOUNCER_PORT` | `6432` | Listening port |
-| `PGBOUNCER_BIND_ADDRESS` | `0.0.0.0` | Bind address |
-| `PGBOUNCER_UNIX_SOCKET_DIR` | disabled | Enable Unix socket in this directory |
+| `PGBOUNCER_BIND_ADDRESS` | `0.0.0.0` | TCP bind address. `*` listens on IPv4 and IPv6. `::` is IPv6 only, and `127.0.0.1` then refuses connections. There is no `PGBOUNCER_LISTEN_ADDRESS` and no `PGBOUNCER_INI`. |
+| `PGBOUNCER_UNIX_SOCKET_DIR` | empty (disabled) | Set a directory to enable the Unix socket. The directory must already exist and be writable by uid 1000. The image creates `/var/run/pgbouncer`. `/tmp` also exists. |
 
 ## Authentication
 

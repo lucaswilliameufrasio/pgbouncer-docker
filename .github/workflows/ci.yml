@@ -151,6 +151,18 @@ jobs:
 
           sleep 4
 
+          LOGS=$(docker logs "$PB" 2>&1)
+          if ! echo "$LOGS" | grep -q "listening on 0.0.0.0:6432"; then
+            echo "error: expected TCP listen on 0.0.0.0:6432"
+            echo "$LOGS"
+            exit 1
+          fi
+          if echo "$LOGS" | grep -q "listening on unix:"; then
+            echo "error: unix socket is enabled by default"
+            echo "$LOGS"
+            exit 1
+          fi
+
           docker run --rm --network "$NET" -e PGPASSWORD=apppass postgres:18-alpine \
             psql -h "$PB" -p 6432 -U appuser -d appdb -c "SELECT 1 AS test" | grep -q "1"
           echo "CONNECTION OK"

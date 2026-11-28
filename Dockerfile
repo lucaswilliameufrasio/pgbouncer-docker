@@ -76,7 +76,7 @@ WORKDIR /etc/pgbouncer
 EXPOSE 6432
 
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
-    CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/${PGBOUNCER_PORT:-6432}' 2>/dev/null || exit 1
+    CMD bash -c 'port="${PGBOUNCER_PORT:-6432}"; case "${PGBOUNCER_BIND_ADDRESS:-0.0.0.0}" in ::) exec 3<>/dev/tcp/::1/$port ;; *) exec 3<>/dev/tcp/127.0.0.1/$port ;; esac' 2>/dev/null || exit 1
 
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 CMD ["pgbouncer", "/etc/pgbouncer/pgbouncer.ini"]

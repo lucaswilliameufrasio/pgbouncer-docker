@@ -149,7 +149,12 @@ ADMIN_USERS="${PGBOUNCER_ADMIN_USERS:-${PGBOUNCER_ADMIN_USER:-pgbouncer}}"
     echo "[pgbouncer]"
     echo "listen_addr = ${PGBOUNCER_BIND_ADDRESS:-0.0.0.0}"
     echo "listen_port = ${PGBOUNCER_PORT:-6432}"
-    [ -n "${PGBOUNCER_UNIX_SOCKET_DIR:-}" ] && echo "unix_socket_dir = ${PGBOUNCER_UNIX_SOCKET_DIR}"
+    # Empty disables the socket. Omitting the key makes PgBouncer use /tmp.
+    if [ -n "${PGBOUNCER_UNIX_SOCKET_DIR:-}" ]; then
+        echo "unix_socket_dir = ${PGBOUNCER_UNIX_SOCKET_DIR}"
+    else
+        echo "unix_socket_dir ="
+    fi
     echo "auth_type = ${PGBOUNCER_AUTH_TYPE:-scram-sha-256}"
     echo "auth_file = ${USERLIST_FILE}"
     [ -n "${PGBOUNCER_AUTH_USER:-}" ] && echo "auth_user = ${PGBOUNCER_AUTH_USER}"
