@@ -42,6 +42,8 @@ PGBOUNCER_DATABASE=railway
 PGBOUNCER_ADMIN_PASSWORD=<secret>
 ```
 
+Private DNS is IPv6-only on Railway environments created before 16 October 2025, and dual-stack after that. Set `PGBOUNCER_BIND_ADDRESS=*`. The startup log must contain both `listening on 0.0.0.0:6432` and `listening on [::]:6432`. See [docs/railway.md](docs/railway.md).
+
 ## Security
 
 - Non-root user (`pgbouncer`, uid 1000)
