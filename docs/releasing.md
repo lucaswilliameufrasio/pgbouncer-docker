@@ -10,11 +10,30 @@ Does not require any credentials. Safe for public forks.
 
 ## Upstream version check
 
-Scheduled every Monday 06:23 UTC. Queries `pgbouncer/pgbouncer` latest release. If a new stable version is found, opens a PR updating `VERSION`, `Dockerfile`, and `Dockerfile.alpine`.
+Scheduled every Monday 06:23 UTC. Resolves `https://github.com/pgbouncer/pgbouncer/releases/latest`, which redirects to the newest stable tag and skips drafts and prereleases. It does not call the GitHub REST API: `GITHUB_TOKEN` cannot read another repository, and the unauthenticated API returns HTTP 403 from shared runners. That 403 failed the check on 23 November 2026 (run 45237163769).
 
-The PR is not a suggestion-only artifact: the workflow dispatches the **full CI pipeline** (`workflow_dispatch` on `ci.yml`) against the update branch and waits for it. Build, smoke tests, and PostgreSQL integration tests run exactly as they would on a manual PR. The result is posted as a PR comment, and the update workflow fails if CI fails.
+If the tag is newer than `VERSION`, the workflow opens a PR updating `VERSION`, `Dockerfile`, and `Dockerfile.alpine`, then dispatches the full CI pipeline (`workflow_dispatch` on `ci.yml`) against the update branch and waits for it. The result is posted as a PR comment, and the update workflow fails if CI fails.
 
 > CI cannot trigger on the PR itself (created by `GITHUB_TOKEN`, to prevent recursion), so the workflow dispatches it explicitly and gates on the result.
+
+When CI passes and the repository secret `LLM_API_KEY` is set, the same workflow runs [Cururu](https://github.com/lucaswilliameufrasio/cururu) `v6.4.0` on that pull request (`cururu_profile: balanced`, `cururu_fail_on: high`, language `pt-BR`). Cururu reads the diff through the GitHub API. It does not check out or execute the pull request. A high finding fails the workflow. The review comment is not an approval.
+
+Without `LLM_API_KEY`, Cururu is skipped, the workflow stays green when CI passed, and the PR comment says the review did not run.
+
+### Update pull requests are not auto-merged
+
+Status: accepted, 28 November 2026.
+
+Context: a PgBouncer bump rebuilds the proxy from upstream source. The useful gates are the checksum, the image smoke tests, and a reading of the upstream release notes. Cururu only sees `VERSION` and the two Dockerfiles.
+
+Decision: do not auto-merge update pull requests. A person merges them after CI is green and, when the secret exists, after Cururu has published its review.
+
+Alternatives rejected:
+
+- Copy the blocklist updater's merge step. That step merges one data file after path limits, dedicated safety checks, a Cururu quality gate, and a GitHub App token. A proxy version bump does not have those properties. Cururu `review_status=completed` means the review was published, not that upstream PgBouncer was approved.
+- GitHub native auto-merge. It merges after required checks and an approval. It does not replace reading a security release, and this repository's update PR does not get a normal `pull_request` check (the CI run is `workflow_dispatch`).
+
+Revisit this when an update is limited to the three version files, CI is a required check on that exact head, and the maintainer still wants a person to read upstream release notes before the tag is pushed. Until then, merge stays manual.
 
 After the PR is merged, a maintainer creates the release tag:
 

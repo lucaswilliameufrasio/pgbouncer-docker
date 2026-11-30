@@ -15,6 +15,8 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
+      checks: write
       actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,29 +27,18 @@ jobs:
       - name: Query latest upstream release
         id: upstream
         run: |
-          JSON=$(gh release view --repo pgbouncer/pgbouncer --json tagName,isDraft,isPrerelease 2>/dev/null || \
-                 curl -fsSL https://api.github.com/repos/pgbouncer/pgbouncer/releases/latest)
-
-          TAG=$(echo "$JSON" | jq -r '.tagName // .tag_name // empty')
-          if [ -z "$TAG" ]; then
-            echo "error: could not fetch upstream release"
+          # GitHub's /releases/latest redirect skips drafts and prereleases.
+          # Do not call the REST API with GITHUB_TOKEN: that token cannot read
+          # another repository, and an unauthenticated fallback is rate limited
+          # (HTTP 403) from shared runners.
+          URL=$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/pgbouncer/pgbouncer/releases/latest)
+          TAG=${URL##*/}
+          if ! printf '%s' "$TAG" | grep -qP '^pgbouncer_\d+_\d+_\d+$'; then
+            echo "error: unexpected tag in $URL"
             exit 1
           fi
 
-          IS_DRAFT=$(echo "$JSON" | jq -r '.isDraft // .draft // false')
-          IS_PRERELEASE=$(echo "$JSON" | jq -r '.isPrerelease // .prerelease // false')
-
-          if [ "$IS_DRAFT" = "true" ] || [ "$IS_PRERELEASE" = "true" ]; then
-            echo "Latest release is draft or prerelease, skipping"
-            exit 0
-          fi
-
-          if ! echo "$TAG" | grep -qP '^pgbouncer_\d+_\d+_\d+$'; then
-            echo "error: unexpected tag format: $TAG"
-            exit 1
-          fi
-
-          VERSION=$(echo "$TAG" | tr '_' '.' | sed 's/^pgbouncer\.//')
+          VERSION=$(printf '%s' "$TAG" | tr '_' '.' | sed 's/^pgbouncer\.//')
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
@@ -104,7 +95,8 @@ jobs:
             ```
 
             > Full CI runs automatically on this PR (dispatched by this workflow).
-            > A status comment is posted when it finishes.
+            > Cururu reviews the diff when `LLM_API_KEY` is configured.
+            > Merge stays manual.
           delete-branch: true
 
       - name: Trigger full CI on the update branch
@@ -156,6 +148,49 @@ jobs:
             gh pr comment "$PR" --body "✅ Full CI passed on this update PR — [run]($RUN_URL)."
           else
             gh pr comment "$PR" --body "❌ Full CI failed on this update PR — [run]($RUN_URL). The upstream update needs attention before merge."
+          fi
+
+      - name: Decide whether Cururu can run
+        if: steps.compare.outputs.updated == 'true' && steps.ci.outputs.result == 'success'
+        id: cururu_gate
+        env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
+        run: |
+          if [ -z "$LLM_API_KEY" ]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::LLM_API_KEY is not configured. Cururu will not review this update PR."
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Review the update pull request
+        if: steps.cururu_gate.outputs.ready == 'true'
+        id: cururu_review
+        uses: lucaswilliameufrasio/cururu@098602965bc1d4aaad53aacab6e2bb4e2fe18e83 # v6.4.0
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          llm_api_key: ${{ secrets.LLM_API_KEY }}
+          pr_number: ${{ steps.cpr.outputs.pull-request-number }}
+          expected_head_sha: ${{ steps.cpr.outputs.pull-request-head-sha }}
+          cururu_language: pt-BR
+          cururu_profile: balanced
+          cururu_fail_on: high
+
+      - name: Record that merge stays manual
+        if: >-
+          !cancelled() &&
+          steps.compare.outputs.updated == 'true' &&
+          steps.ci.outputs.result == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          PR=${{ steps.cpr.outputs.pull-request-number }}
+          if [ "${{ steps.cururu_gate.outputs.ready }}" != "true" ]; then
+            gh pr comment "$PR" --body "CI passou. O Cururu não analisou esta PR porque o secret \`LLM_API_KEY\` não está configurado. O merge continua manual."
+          elif [ "${{ steps.cururu_review.outcome }}" = "success" ]; then
+            gh pr comment "$PR" --body "CI passou e o Cururu publicou a análise (\`review_status=${{ steps.cururu_review.outputs.review_status }}\`). Essa análise não aprova o código. O merge continua manual."
+          else
+            gh pr comment "$PR" --body "CI passou, mas a análise do Cururu não concluiu (\`${{ steps.cururu_review.outcome }}\`). Não fazer merge até a análise passar."
           fi
 
       - name: Fail on CI failure
