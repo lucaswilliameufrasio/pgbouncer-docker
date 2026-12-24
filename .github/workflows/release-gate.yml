@@ -104,10 +104,9 @@ jobs:
     if: needs.check.outputs.pending == 'true'
     runs-on: ubuntu-24.04
     environment: release
-    # A newer VERSION cancels the approval still pending for an older one.
-    concurrency:
-      group: release-gate-publish
-      cancel-in-progress: true
+    # No concurrency group on purpose: cancelling a running publish between
+    # the tag push and the dispatch would leave a tag without a release. An
+    # old pending approval is harmless: publish refuses a superseded VERSION.
     permissions:
       contents: write
       actions: write

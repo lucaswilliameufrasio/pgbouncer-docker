@@ -51,13 +51,19 @@ every push to main that changes `VERSION`:
    adds a "Release pending" warning to the run and a summary with the steps.
 2. `publish` waits for approval in the `release` environment (required
    reviewer: the repository owner; GitHub notifies the reviewer). Once
-   approved, it re-checks that the tag is still missing, creates `vX.Y.Z` at the
-   commit that changed `VERSION`, and dispatches `release.yml` on that tag, so
-   the release runs on `refs/tags/vX.Y.Z` and its signature identity matches
-   the verification commands below.
+   approved, it:
+   - refuses to continue if `VERSION` on main has moved past this version
+     (publishing it would move `latest` backwards);
+   - creates `vX.Y.Z` at the commit that changed `VERSION`, or reuses the
+     existing tag (with a warning if it points to another commit);
+   - dispatches `release.yml` on that tag, unless a Release run on it already
+     succeeded or is running. The release runs on `refs/tags/vX.Y.Z`, so its
+     signature identity matches the verification commands below.
 
-If you push the tag yourself first, the approval later finds the tag and does
-nothing, so the release never runs twice.
+`check` treats a tag without a successful or running Release run as pending,
+so a tag whose release never ran or failed keeps showing up. If you push the
+tag yourself first, its Release run starts on the push and a later approval
+does not dispatch a second one.
 
 The `release` environment must keep its required reviewer and its `main`
 branch policy. Without the environment, GitHub would create an unprotected one
