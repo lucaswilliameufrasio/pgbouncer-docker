@@ -1,6 +1,6 @@
 # Release process
 
-The project uses three GitHub Actions workflows: CI, Release, and an upstream version checker.
+The project uses four GitHub Actions workflows: CI, Release, Release Gate, and an upstream version checker.
 
 ## CI
 
@@ -35,16 +35,41 @@ Alternatives rejected:
 
 Revisit this when an update is limited to the three version files, CI is a required check on that exact head, and the maintainer still wants a person to read upstream release notes before the tag is pushed. Until then, merge stays manual.
 
-After the PR is merged, a maintainer creates the release tag:
+Merging the PR does **not** publish the images. See the next section.
 
-```bash
-git tag v$(cat VERSION)
-git push origin v$(cat VERSION)
-```
+## Merging a version bump is not a release
+
+Images on GHCR are built only for a tag `vX.Y.Z`. After a PR that changes
+`VERSION` is merged, the published images (`latest`, `X.Y`, `alpine`, …) stay
+on the previous version until that tag exists. For a security release this
+means the fix has not reached anyone yet.
+
+The **Release Gate** workflow (`.github/workflows/release-gate.yml`) runs on
+every push to main that changes `VERSION`:
+
+1. `check` compares `VERSION` with the existing tags. When the tag is missing it
+   adds a "Release pending" warning to the run and a summary with the steps.
+2. `publish` waits for approval in the `release` environment (required
+   reviewer: the repository owner; GitHub notifies the reviewer). Once
+   approved, it re-checks that the tag is still missing, creates `vX.Y.Z` at the
+   commit that changed `VERSION`, and dispatches `release.yml` on that tag, so
+   the release runs on `refs/tags/vX.Y.Z` and its signature identity matches
+   the verification commands below.
+
+If you push the tag yourself first, the approval later finds the tag and does
+nothing, so the release never runs twice.
+
+The `release` environment must keep its required reviewer and its `main`
+branch policy. Without the environment, GitHub would create an unprotected one
+on the first run and `publish` would tag and release without waiting.
+
+A release is complete only when the tag exists, the `Release` workflow passed,
+and the services that pull the image were updated.
 
 ## Creating a release
 
 Only the repository owner should create release tags. The tag must match `VERSION` exactly.
+Prefer approving the pending Release Gate run; pushing the tag manually also works:
 
 ```bash
 # verify current version

@@ -1,0 +1,119 @@
+name: Release Gate
+
+# A merge that changes VERSION does not publish anything: images are built only
+# for a tag. This workflow makes that missing step visible and gives it one
+# approval button instead of relying on someone remembering to push the tag.
+#
+# check   - flags VERSION without a matching tag (run annotation + summary).
+# publish - waits for approval in the `release` environment (required
+#           reviewer: repository owner), then creates the tag and dispatches
+#           release.yml on that tag.
+#
+# A tag pushed with GITHUB_TOKEN does not trigger `on: push: tags`, so the
+# release is dispatched explicitly with --ref set to the tag. It then runs on
+# refs/tags/vX.Y.Z and its cosign identity matches docs/releasing.md.
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-gate
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Check for unreleased VERSION
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.state.outputs.version }}
+      pending: ${{ steps.state.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare VERSION with existing tags
+        id: state
+        env:
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: |
+          V=$(cat VERSION)
+          if ! printf '%s' "$V" | grep -qP '^\d+\.\d+\.\d+$'; then
+            echo "error: VERSION must be semver, got '$V'"
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+          if git ls-remote --exit-code --tags "$REPO_URL" "refs/tags/v$V" >/dev/null; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            echo "Tag \`v$V\` already exists. Nothing to publish." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+          echo "::warning title=Release pending::VERSION is $V but tag v$V does not exist. Published images are still the previous version. Approve the 'Tag and publish' job, or push the tag manually."
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Release pending: v$V
+
+          \`VERSION\` on main is **$V**, but tag \`v$V\` does not exist.
+          Images on GHCR are still the previous version until the tag is created.
+
+          **To publish**, do one of:
+
+          - Approve the **Tag and publish** job of this run (environment \`release\`).
+          - Or push the tag yourself from an up-to-date main:
+
+            \`\`\`bash
+            git checkout main && git pull --rebase
+            git tag v$V && git push origin v$V
+            \`\`\`
+
+          Then update the services that pull this image.
+          EOF
+
+  publish:
+    name: Tag and publish
+    needs: check
+    if: needs.check.outputs.pending == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      actions: write
+    env:
+      V: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Create tag v${{ needs.check.outputs.version }}
+        id: tag
+        run: |
+          # The approval may come long after the push: re-check both facts.
+          if git ls-remote --exit-code --tags origin "refs/tags/v$V" >/dev/null; then
+            echo "Tag v$V was created in the meantime; release.yml already ran for it."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$(git show "$GITHUB_SHA:VERSION")" != "$V" ]; then
+            echo "error: VERSION at $GITHUB_SHA is not $V"
+            exit 1
+          fi
+          git tag "v$V" "$GITHUB_SHA"
+          git push origin "refs/tags/v$V"
+          echo "created=true" >> "$GITHUB_OUTPUT"
+
+      - name: Dispatch the release on the tag
+        if: steps.tag.outputs.created == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run release.yml --ref "v$V"
+          echo "Tag \`v$V\` created at \`$GITHUB_SHA\` and the Release workflow was dispatched on it." >> "$GITHUB_STEP_SUMMARY"

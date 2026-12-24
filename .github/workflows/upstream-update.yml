@@ -87,9 +87,14 @@ jobs:
             - Updated `VERSION` to `${{ steps.upstream.outputs.version }}`
             - Updated `Dockerfile` and `Dockerfile.alpine` version and checksum
 
-            ### After merging
-            Create the release tag:
+            ### After merging: the release is NOT automatic
+            Merging only changes the code. Images on GHCR stay on the previous
+            version until tag `v${{ steps.upstream.outputs.version }}` exists.
+            The merge starts the **Release Gate** workflow, which waits for the
+            owner's approval and then creates the tag and runs the release.
+            Approve it in Actions, or push the tag yourself:
             ```bash
+            git checkout main && git pull --rebase
             git tag v${{ steps.upstream.outputs.version }}
             git push origin v${{ steps.upstream.outputs.version }}
             ```
@@ -129,13 +134,21 @@ jobs:
         run: |
           RUN_ID=${{ steps.dispatch.outputs.run_id }}
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/$RUN_ID"
-          if gh run watch "$RUN_ID" --exit-status --interval 15 >/dev/null; then
-            RESULT=success
-          else
-            RESULT=failure
-          fi
-          echo "result=$RESULT" >> "$GITHUB_OUTPUT"
-          echo "run_url=$RUN_URL" >> "$GITHUB_OUTPUT"
+          # A run can end without executing any job (conclusion
+          # action_required, waiting for approval). That is "not run", not a
+          # failure of the update, and must not be reported as one.
+          gh run watch "$RUN_ID" --interval 15 >/dev/null || true
+          CONCLUSION=$(gh run view "$RUN_ID" --json conclusion --jq '.conclusion')
+          case "$CONCLUSION" in
+            success) RESULT=success ;;
+            action_required) RESULT=not_run ;;
+            *) RESULT=failure ;;
+          esac
+          {
+            echo "conclusion=$CONCLUSION"
+            echo "result=$RESULT"
+            echo "run_url=$RUN_URL"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Report CI status on the PR
         if: steps.compare.outputs.updated == 'true' && steps.ci.outputs.result != ''
@@ -146,6 +159,8 @@ jobs:
           RUN_URL=${{ steps.ci.outputs.run_url }}
           if [ "${{ steps.ci.outputs.result }}" = "success" ]; then
             gh pr comment "$PR" --body "✅ Full CI passed on this update PR — [run]($RUN_URL)."
+          elif [ "${{ steps.ci.outputs.result }}" = "not_run" ]; then
+            gh pr comment "$PR" --body "⚠️ Full CI did not run on this update PR: the [run]($RUN_URL) ended as \`action_required\` without executing any job. Nothing was validated. Approve and re-run it, or validate locally before merging."
           else
             gh pr comment "$PR" --body "❌ Full CI failed on this update PR — [run]($RUN_URL). The upstream update needs attention before merge."
           fi
@@ -194,5 +209,9 @@ jobs:
           fi
 
       - name: Fail on CI failure
-        if: steps.compare.outputs.updated == 'true' && steps.ci.outputs.result == 'failure'
-        run: exit 1
+        if: >-
+          steps.compare.outputs.updated == 'true' &&
+          (steps.ci.outputs.result == 'failure' || steps.ci.outputs.result == 'not_run')
+        run: |
+          echo "::error::Full CI result: ${{ steps.ci.outputs.result }} (${{ steps.ci.outputs.conclusion }})"
+          exit 1
