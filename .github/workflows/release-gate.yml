@@ -22,10 +22,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: release-gate
-  cancel-in-progress: false
-
 jobs:
   check:
     name: Check for unreleased VERSION
@@ -48,8 +44,8 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           V=$(cat VERSION)
-          if ! printf '%s' "$V" | grep -qP '^\d+\.\d+\.\d+$'; then
-            echo "error: VERSION must be semver, got '$V'"
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: VERSION must be a single semver line, got '$V'"
             exit 1
           fi
           echo "version=$V" >> "$GITHUB_OUTPUT"
@@ -74,11 +70,16 @@ jobs:
 
           if [ -n "$TAG_SHA" ]; then
             STATE="tag \`v$V\` exists, but no Release run on it succeeded"
+            MANUAL="Or run the release on the existing tag yourself:"
+            CMDS="gh workflow run release.yml --ref v$V"
           else
             STATE="tag \`v$V\` does not exist"
+            MANUAL="Or push the tag yourself from an up-to-date main:"
+            CMDS="git checkout main && git pull --rebase
+            git tag v$V && git push origin v$V"
           fi
           echo "pending=true" >> "$GITHUB_OUTPUT"
-          echo "::warning title=Release pending::VERSION is $V but ${STATE//\`/}. Published images are still the previous version. Approve the 'Tag and publish' job, or push the tag manually."
+          echo "::warning title=Release pending::VERSION is $V but ${STATE//\`/}. Published images are still the previous version. Approve the 'Tag and publish' job of this run, or see the run summary for the manual step."
           cat >> "$GITHUB_STEP_SUMMARY" <<EOF
           ## Release pending: v$V
 
@@ -88,11 +89,10 @@ jobs:
           **To publish**, do one of:
 
           - Approve the **Tag and publish** job of this run (environment \`release\`).
-          - Or push the tag yourself from an up-to-date main:
+          - $MANUAL
 
             \`\`\`bash
-            git checkout main && git pull --rebase
-            git tag v$V && git push origin v$V
+            $CMDS
             \`\`\`
 
           Then update the services that pull this image.
@@ -104,6 +104,10 @@ jobs:
     if: needs.check.outputs.pending == 'true'
     runs-on: ubuntu-24.04
     environment: release
+    # A newer VERSION cancels the approval still pending for an older one.
+    concurrency:
+      group: release-gate-publish
+      cancel-in-progress: true
     permissions:
       contents: write
       actions: write
@@ -118,6 +122,12 @@ jobs:
         id: tag
         run: |
           # The approval may come long after the push: re-check before acting.
+          # Publishing a superseded version would move `latest` backwards.
+          MAIN_V=$(git show origin/main:VERSION)
+          if [ "$MAIN_V" != "$V" ]; then
+            echo "error: main is now at VERSION $MAIN_V; refusing to publish superseded v$V"
+            exit 1
+          fi
           # ls-remote --exit-code returns 2 only when the ref is missing; any
           # other failure (network, auth) must stop here, not look like "absent".
           set +e
