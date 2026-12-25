@@ -1,6 +1,6 @@
 # Release process
 
-The project uses three GitHub Actions workflows: CI, Release, and an upstream version checker.
+The project uses four GitHub Actions workflows: CI, Release, Release Gate, and an upstream version checker.
 
 ## CI
 
@@ -35,16 +35,47 @@ Alternatives rejected:
 
 Revisit this when an update is limited to the three version files, CI is a required check on that exact head, and the maintainer still wants a person to read upstream release notes before the tag is pushed. Until then, merge stays manual.
 
-After the PR is merged, a maintainer creates the release tag:
+Merging the PR does **not** publish the images. See the next section.
 
-```bash
-git tag v$(cat VERSION)
-git push origin v$(cat VERSION)
-```
+## Merging a version bump is not a release
+
+Images on GHCR are built only for a tag `vX.Y.Z`. After a PR that changes
+`VERSION` is merged, the published images (`latest`, `X.Y`, `alpine`, …) stay
+on the previous version until that tag exists. For a security release this
+means the fix has not reached anyone yet.
+
+The **Release Gate** workflow (`.github/workflows/release-gate.yml`) runs on
+every push to main that changes `VERSION`:
+
+1. `check` compares `VERSION` with the existing tags. When the tag is missing it
+   adds a "Release pending" warning to the run and a summary with the steps.
+2. `publish` waits for approval in the `release` environment (required
+   reviewer: the repository owner; GitHub notifies the reviewer). Once
+   approved, it:
+   - refuses to continue if `VERSION` on main has moved past this version
+     (publishing it would move `latest` backwards);
+   - creates `vX.Y.Z` at the commit that changed `VERSION`, or reuses the
+     existing tag (with a warning if it points to another commit);
+   - dispatches `release.yml` on that tag, unless a Release run on it already
+     succeeded or is running. The release runs on `refs/tags/vX.Y.Z`, so its
+     signature identity matches the verification commands below.
+
+`check` treats a tag without a successful or running Release run as pending,
+so a tag whose release never ran or failed keeps showing up. If you push the
+tag yourself first, its Release run starts on the push and a later approval
+does not dispatch a second one.
+
+The `release` environment must keep its required reviewer and its `main`
+branch policy. Without the environment, GitHub would create an unprotected one
+on the first run and `publish` would tag and release without waiting.
+
+A release is complete only when the tag exists, the `Release` workflow passed,
+and the services that pull the image were updated.
 
 ## Creating a release
 
 Only the repository owner should create release tags. The tag must match `VERSION` exactly.
+Prefer approving the pending Release Gate run; pushing the tag manually also works:
 
 ```bash
 # verify current version

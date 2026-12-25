@@ -1,0 +1,170 @@
+name: Release Gate
+
+# A merge that changes VERSION does not publish anything: images are built only
+# for a tag. This workflow makes that missing step visible and gives it one
+# approval button instead of relying on someone remembering to push the tag.
+#
+# check   - flags VERSION without a matching tag (run annotation + summary).
+# publish - waits for approval in the `release` environment (required
+#           reviewer: repository owner), then creates the tag and dispatches
+#           release.yml on that tag.
+#
+# A tag pushed with GITHUB_TOKEN does not trigger `on: push: tags`, so the
+# release is dispatched explicitly with --ref set to the tag. It then runs on
+# refs/tags/vX.Y.Z and its cosign identity matches docs/releasing.md.
+
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check for unreleased VERSION
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.state.outputs.version }}
+      pending: ${{ steps.state.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare VERSION with tags and Release runs
+        id: state
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          V=$(cat VERSION)
+          if ! [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "error: VERSION must be a single semver line, got '$V'"
+            exit 1
+          fi
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+
+          # A tag alone does not prove the images were published: the release
+          # may never have been dispatched, or it failed. Count Release runs on
+          # the tag that succeeded or are still going.
+          TAG_SHA=$(gh api "repos/$GH_REPO/git/matching-refs/tags/v$V" \
+            --jq ".[] | select(.ref == \"refs/tags/v$V\") | .object.sha")
+          RELEASES=0
+          if [ -n "$TAG_SHA" ]; then
+            RELEASES=$(gh run list --workflow=release.yml --branch "v$V" --limit 20 \
+              --json status,conclusion \
+              --jq '[.[] | select(.conclusion == "success" or .status != "completed")] | length')
+          fi
+
+          if [ "$RELEASES" -gt 0 ]; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+            echo "Tag \`v$V\` exists and its Release run succeeded or is running. Nothing to do." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          if [ -n "$TAG_SHA" ]; then
+            STATE="tag \`v$V\` exists, but no Release run on it succeeded"
+            MANUAL="Or run the release on the existing tag yourself:"
+            CMDS="gh workflow run release.yml --ref v$V"
+          else
+            STATE="tag \`v$V\` does not exist"
+            MANUAL="Or push the tag yourself from an up-to-date main:"
+            CMDS="git checkout main && git pull --rebase
+            git tag v$V && git push origin v$V"
+          fi
+          echo "pending=true" >> "$GITHUB_OUTPUT"
+          echo "::warning title=Release pending::VERSION is $V but ${STATE//\`/}. Published images are still the previous version. Approve the 'Tag and publish' job of this run, or see the run summary for the manual step."
+          cat >> "$GITHUB_STEP_SUMMARY" <<EOF
+          ## Release pending: v$V
+
+          \`VERSION\` on main is **$V**, but $STATE.
+          Images on GHCR are still the previous version until the release runs.
+
+          **To publish**, do one of:
+
+          - Approve the **Tag and publish** job of this run (environment \`release\`).
+          - $MANUAL
+
+            \`\`\`bash
+            $CMDS
+            \`\`\`
+
+          Then update the services that pull this image.
+          EOF
+
+  publish:
+    name: Tag and publish
+    needs: check
+    if: needs.check.outputs.pending == 'true'
+    runs-on: ubuntu-24.04
+    environment: release
+    # No concurrency group on purpose: cancelling a running publish between
+    # the tag push and the dispatch would leave a tag without a release. An
+    # old pending approval is harmless: publish refuses a superseded VERSION.
+    permissions:
+      contents: write
+      actions: write
+    env:
+      V: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Ensure tag v${{ needs.check.outputs.version }}
+        id: tag
+        run: |
+          # The approval may come long after the push: re-check before acting.
+          # Publishing a superseded version would move `latest` backwards.
+          MAIN_V=$(git show origin/main:VERSION)
+          if [ "$MAIN_V" != "$V" ]; then
+            echo "error: main is now at VERSION $MAIN_V; refusing to publish superseded v$V"
+            exit 1
+          fi
+          # ls-remote --exit-code returns 2 only when the ref is missing; any
+          # other failure (network, auth) must stop here, not look like "absent".
+          set +e
+          REMOTE=$(git ls-remote --exit-code --tags origin "refs/tags/v$V")
+          RC=$?
+          set -e
+          if [ "$RC" -eq 0 ]; then
+            git fetch --quiet origin "refs/tags/v$V:refs/tags/v$V"
+            TAG_COMMIT=$(git rev-parse "v$V^{commit}")
+            if [ "$TAG_COMMIT" != "$GITHUB_SHA" ]; then
+              echo "::warning::Tag v$V already exists at $TAG_COMMIT, not at $GITHUB_SHA; releasing the existing tag as is."
+            fi
+            echo "Tag v$V already exists ($REMOTE)."
+            exit 0
+          elif [ "$RC" -ne 2 ]; then
+            echo "error: git ls-remote failed with exit code $RC"
+            exit 1
+          fi
+          if [ "$(git show "$GITHUB_SHA:VERSION")" != "$V" ]; then
+            echo "error: VERSION at $GITHUB_SHA is not $V"
+            exit 1
+          fi
+          git tag "v$V" "$GITHUB_SHA"
+          git push origin "refs/tags/v$V"
+          echo "Tag \`v$V\` created at \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Dispatch the release on the tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Idempotent: a re-run after a failed dispatch still publishes, and a
+          # tag pushed by hand (whose release already started) is not released twice.
+          RELEASES=$(gh run list --workflow=release.yml --branch "v$V" --limit 20 \
+            --json status,conclusion \
+            --jq '[.[] | select(.conclusion == "success" or .status != "completed")] | length')
+          if [ "$RELEASES" -gt 0 ]; then
+            echo "A Release run for v$V already succeeded or is running; not dispatching again." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh workflow run release.yml --ref "v$V"
+          echo "Release workflow dispatched on \`v$V\`." >> "$GITHUB_STEP_SUMMARY"
