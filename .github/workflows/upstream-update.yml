@@ -181,7 +181,7 @@ jobs:
       - name: Review the update pull request
         if: steps.cururu_gate.outputs.ready == 'true'
         id: cururu_review
-        uses: lucaswilliameufrasio/cururu@96c8f26dc2fd35c9833b17a0650c96b22d3a99fc # v6.6.0
+        uses: lucaswilliameufrasio/cururu@f8901924dd5bda4dc762dfdd3fa32332eb0965dd # v6.12.1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           llm_api_key: ${{ secrets.LLM_API_KEY }}
